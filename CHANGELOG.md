@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.1
+
+- New **Firmware version** sensor on each thermometer showing the installed
+  pvvx version (for example `5.9`). The firmware `update.*` entity stays
+  hidden so it does not add to the Settings update count.
+
 ## v0.5.0
 
 Rewrite of the parts around the Telink transfer. The wire protocol itself was

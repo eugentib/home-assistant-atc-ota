@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.util import dt as dt_util
 
 from .entity import AtcOtaEntity, async_setup_device_entities
 
@@ -14,12 +15,39 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
         entry,
         async_add_entities,
         lambda manager, address: (
+            AtcFirmwareVersionSensor(manager, address),
             AtcFirmwareAvailabilitySensor(manager, address),
             AtcOtaProgressSensor(manager, address),
             AtcOtaStatusSensor(manager, address),
             AtcOtaReadinessSensor(manager, address),
         ),
     )
+
+
+class AtcFirmwareVersionSensor(AtcOtaEntity, SensorEntity):
+    """Installed firmware version, last read from the thermometer."""
+
+    _attr_name = "Firmware version"
+    _attr_icon = "mdi:chip"
+
+    def __init__(self, manager, address: str) -> None:
+        super().__init__(manager, address, "firmware_version")
+
+    @property
+    def native_value(self) -> str | None:
+        return self.state_data.current_version
+
+    @property
+    def extra_state_attributes(self):
+        state = self.state_data
+        return {
+            "latest_version": state.latest_version,
+            "last_read": (
+                dt_util.utc_from_timestamp(state.last_metadata_success)
+                if state.last_metadata_success
+                else None
+            ),
+        }
 
 
 class AtcFirmwareAvailabilitySensor(AtcOtaEntity, SensorEntity):

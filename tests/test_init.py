@@ -83,7 +83,9 @@ async def test_entities_follow_manager_updates(
 ) -> None:
     await _setup(hass, atc_entry)
     sensor = _entity_id(entity_registry, "sensor", "firmware_update_status")
+    version = _entity_id(entity_registry, "sensor", "firmware_version")
     assert hass.states.get(sensor).state == "Unknown"
+    assert hass.states.get(version).state == "unknown"
 
     manager = atc_entry.runtime_data
     state = manager.devices[MAC]
@@ -91,6 +93,7 @@ async def test_entities_follow_manager_updates(
     manager._notify(MAC)
     await hass.async_block_till_done()
     assert hass.states.get(sensor).state == "Update available"
+    assert hass.states.get(version).state == "5.8"
 
 
 async def test_battery_mirrors_bthome(

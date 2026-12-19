@@ -14,6 +14,7 @@ from .manager import AtcManager, DeviceState, signal_device_added, signal_device
 # Every unique_id suffix this version creates; anything else is a leftover.
 UNIQUE_ID_SUFFIXES = (
     "firmware",
+    "firmware_version",
     "firmware_update_status",
     "ota_progress",
     "ota_status",
