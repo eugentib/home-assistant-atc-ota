@@ -10,19 +10,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import re
-from typing import Callable, Iterable
+from collections.abc import Callable, Iterable
 
 _LYWSD03MMC_ADDRESS = re.compile(r"^A4:C1:38:(?:[0-9A-F]{2}:){2}[0-9A-F]{2}$")
 
 
 @dataclass(frozen=True, slots=True)
 class BTHomeThermometer:
-    """Small, read-only view of one configured LYWSD03MMC."""
+    """Small, read-only view of one configured pvvx thermometer.
+
+    The A4:C1:38 prefix only selects candidates. The board is confirmed over
+    GATT before any firmware is chosen.
+    """
 
     address: str
     name: str
     battery: int | None
     battery_entity_id: str | None
+    bthome_entry_id: str
 
 
 def _battery_percentage(entity_state: object) -> int | None:
@@ -84,6 +89,7 @@ def snapshots_from_bthome(
             name=getattr(config_entry, "title", None) or address,
             battery=battery,
             battery_entity_id=battery_entity_id,
+            bthome_entry_id=config_entry.entry_id,
         )
     return devices
 

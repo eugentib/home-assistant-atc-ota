@@ -1,4 +1,4 @@
-"""Pure OTA preflight/readiness evaluation."""
+"""User-facing OTA readiness summary (advisory; the OTA re-checks everything)."""
 
 from __future__ import annotations
 
@@ -6,74 +6,36 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
-class OtaReadiness:
+class Readiness:
     state: str
     reason: str
 
 
-def evaluate_ota_readiness(
+def evaluate_readiness(
     *,
+    in_progress: bool,
     battery: int | None,
-    battery_fresh: bool,
     low_battery_threshold: int,
-    gatt_proxy: str | None,
-    gatt_rssi: int | None,
-    gatt_failures: int | None,
-    gatt_free_slots: int | None,
-    gatt_route_age_seconds: int | None,
-    gatt_route_max_age_seconds: int,
-    gatt_active_connections: bool | None,
-) -> OtaReadiness:
-    """Return a stable user-facing OTA preflight summary."""
-    if battery is None or not battery_fresh:
-        return OtaReadiness(
-            "waiting_for_battery",
-            "A fresh GATT battery verification is required before OTA; BTHome entity state alone is not authorization",
-        )
-    if battery < low_battery_threshold:
-        return OtaReadiness(
+    proxy: str | None,
+    rssi: int | None,
+) -> Readiness:
+    """Summarise whether an OTA is likely to start now."""
+    if in_progress:
+        return Readiness("busy", "An OTA update is running")
+    if battery is not None and battery < low_battery_threshold:
+        return Readiness(
             "low_battery",
             f"Battery {battery}% is below the {low_battery_threshold}% OTA minimum",
         )
-    if gatt_proxy is None:
-        return OtaReadiness(
-            "no_gatt_route",
-            "No connectable Home Assistant Bluetooth route is currently available",
+    if proxy is None:
+        return Readiness(
+            "no_route", "No connectable Bluetooth adapter or proxy currently hears it"
         )
-    if gatt_active_connections is False:
-        return OtaReadiness(
-            "no_active_gatt",
-            f"{gatt_proxy} is an ESPHome Bluetooth Proxy without ACTIVE_CONNECTIONS",
-        )
-    if (
-        gatt_route_age_seconds is not None
-        and gatt_route_age_seconds > gatt_route_max_age_seconds
-    ):
-        return OtaReadiness(
-            "stale_gatt_route",
-            f"GATT route is stale ({gatt_route_age_seconds}s old)",
-        )
-    if gatt_free_slots == 0:
-        return OtaReadiness(
-            "gatt_busy",
-            f"{gatt_proxy} has no free BLE connection slots",
-        )
-    if gatt_rssi is not None and gatt_rssi <= -90:
-        return OtaReadiness(
-            "poor_signal",
-            f"GATT route signal is very weak ({gatt_rssi} dBm)",
-        )
-    if gatt_rssi is not None and gatt_rssi <= -85:
-        return OtaReadiness(
-            "weak_signal",
-            f"GATT route signal is weak ({gatt_rssi} dBm)",
-        )
-    if gatt_failures is not None and gatt_failures >= 2:
-        return OtaReadiness(
-            "unstable_route",
-            f"{gatt_proxy} has {gatt_failures} recent connection failures",
-        )
-    return OtaReadiness(
+    if rssi is not None and rssi <= -90:
+        return Readiness("poor_signal", f"Signal at {proxy} is very weak ({rssi} dBm)")
+    if rssi is not None and rssi <= -85:
+        return Readiness("weak_signal", f"Signal at {proxy} is weak ({rssi} dBm)")
+    return Readiness(
         "ready",
-        "Battery and connectable Bluetooth route look suitable for OTA",
+        f"Reachable through {proxy}; battery is read again at OTA start",
     )

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 import re
-from typing import Callable
+from collections.abc import Callable
 
 
 def firmware_cache_filename(version: str, source_path: str) -> str:
@@ -37,7 +38,7 @@ def read_cached_firmware(
         if len(data) > max_size:
             raise ValueError("Cached firmware exceeds maximum size")
         validator(data)
-    except (OSError, ValueError):
+    except (OSError, ValueError):  # FirmwareImageError is a ValueError
         try:
             path.unlink(missing_ok=True)
         except OSError:
@@ -50,5 +51,8 @@ def write_cached_firmware(path: Path, data: bytes) -> None:
     """Atomically write firmware bytes to the persistent cache."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_bytes(data)
+    with temporary.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
     temporary.replace(path)

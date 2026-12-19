@@ -1,15 +1,36 @@
 name: Validate
+
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
 jobs:
-  validate:
+  tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
-      - run: python -m compileall -q custom_components/atc_ota
-      - run: pip install pytest bthome-ble==3.23.4
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - run: pip install -r requirements_test.txt
+      - run: ruff check custom_components tests
       - run: pytest -q
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    # Informative: HACS also checks repository metadata (brands, topics).
+    continue-on-error: true
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          ignore: brands

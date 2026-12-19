@@ -1,4 +1,4 @@
-"""pvvx firmware catalog, download and persistent cache helpers."""
+"""pvvx firmware catalog, image selection, download and persistent cache."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from typing import Any
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
-    LYWSD03MMC_INDICES,
-    MAX_FIRMWARE_SIZE,
+    LYWSD03MMC_HW_IDS,
+    LYWSD03MMC_HW_REVISIONS,
     PVVX_CATALOG_URL,
     PVVX_RAW_BASE_URL,
 )
@@ -21,20 +21,25 @@ from .firmware_cache import (
     sha256_hex,
     write_cached_firmware,
 )
-from .protocol import validate_firmware
+from .protocol import MAX_BLE_OTA_SIZE, bcd_version, validate_firmware
 
 
-@dataclass(slots=True)
+class FirmwareSelectionError(Exception):
+    """No firmware image can be chosen safely for this device."""
+
+
+@dataclass(frozen=True, slots=True)
 class FirmwareChoice:
     version: str
+    hw_id: int
     path: str
     filename: str
     url: str
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class FirmwarePayload:
-    """Firmware bytes plus diagnostics about where they came from."""
+    """Firmware bytes plus where they came from."""
 
     data: bytes
     source: str
@@ -42,60 +47,76 @@ class FirmwarePayload:
     sha256: str
 
 
-def bcd_version(value: int) -> str:
-    """Convert pvvx BCD version integer, e.g. 0x59 -> 5.9."""
-    if not isinstance(value, int) or not 0 <= value <= 0xFF:
-        raise ValueError("Invalid pvvx version")
-    return f"{(value >> 4) & 0x0F}.{value & 0x0F}"
+def resolve_hw_id(
+    *, hw_id: int | None, model: str | None, hardware_revision: str | None
+) -> int:
+    """Return the pvvx hardware id of a LYWSD03MMC, or refuse.
+
+    The id reported by the firmware itself is authoritative. Without it, the
+    Device Information model must read exactly LYWSD03MMC and the hardware
+    revision must be a known board. A Telink MAC prefix is never enough: other
+    pvvx devices share it.
+    """
+    if hw_id is not None:
+        if hw_id not in LYWSD03MMC_HW_IDS:
+            raise FirmwareSelectionError(
+                f"Hardware id {hw_id} is not a LYWSD03MMC board; automatic OTA refused"
+            )
+        return hw_id
+    if (model or "").strip().upper() != "LYWSD03MMC":
+        raise FirmwareSelectionError(
+            f"Device model {model or 'unknown'} was not confirmed as LYWSD03MMC; "
+            "automatic OTA refused"
+        )
+    revision = (hardware_revision or "").strip().upper()
+    if revision not in LYWSD03MMC_HW_REVISIONS:
+        raise FirmwareSelectionError(
+            f"Unknown LYWSD03MMC hardware revision {hardware_revision or 'unknown'}; "
+            "automatic OTA refused"
+        )
+    return LYWSD03MMC_HW_REVISIONS[revision]
 
 
-def resolve_stable_firmware(
-    catalog: dict[str, Any], *, model: str | None, hardware_revision: str | None
-) -> FirmwareChoice:
-    """Resolve the stable pvvx image for supported LYWSD03MMC hardware."""
-    model_norm = (model or "").strip().upper().replace("-", "")
-    hw = (hardware_revision or "").strip().upper()
+def select_firmware(catalog: dict[str, Any], hw_id: int) -> FirmwareChoice:
+    """Pick the stable image firmware.json lists for this hardware id."""
     custom = catalog.get("custom")
     if not isinstance(custom, list):
-        raise RuntimeError("Unexpected pvvx firmware catalog")
+        raise FirmwareSelectionError("Unexpected pvvx firmware catalog")
+    if hw_id not in LYWSD03MMC_HW_IDS or hw_id >= len(custom):
+        raise FirmwareSelectionError(f"No catalog entry for hardware id {hw_id}")
+    path = custom[hw_id]
+    if not isinstance(path, str) or not path.endswith(".bin"):
+        raise FirmwareSelectionError(
+            f"pvvx lists no BLE OTA image for hardware id {hw_id}"
+        )
+    try:
+        version = bcd_version(int(catalog["version"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FirmwareSelectionError("pvvx catalog has no valid version") from exc
+    return FirmwareChoice(
+        version=version,
+        hw_id=hw_id,
+        path=path,
+        filename=path.rsplit("/", 1)[-1],
+        url=PVVX_RAW_BASE_URL + path,
+    )
 
-    is_lywsd03 = "LYWSD03MMC" in model_norm or hw.startswith("B1.") or hw == "B2.0"
-    if not is_lywsd03:
-        raise RuntimeError("Automatic firmware selection currently supports LYWSD03MMC only")
 
-    paths = [
-        custom[idx]
-        for idx in LYWSD03MMC_INDICES
-        if idx < len(custom) and isinstance(custom[idx], str) and custom[idx] not in ("", "?")
-    ]
-    unique = sorted(set(paths))
-    if not unique:
-        raise RuntimeError("No LYWSD03MMC stable firmware is listed upstream")
-
-    if len(unique) == 1:
-        path = unique[0]
-    else:
-        index_by_hw = {
-            "B1.4": 0,
-            "B1.9": 3,
-            "B1.7": 5,
-            "B2.0": 5,
-            "B1.5": 10,
-            "B1.1": 14,
-        }
-        idx = index_by_hw.get(hw)
-        if idx is None or idx >= len(custom):
-            raise RuntimeError("Multiple pvvx images exist and this hardware revision is ambiguous")
-        path = custom[idx]
-        if not isinstance(path, str) or path in ("", "?"):
-            raise RuntimeError("No stable firmware is mapped to this hardware revision")
-
-    version = bcd_version(int(catalog["version"]))
-    return FirmwareChoice(version, path, path.rsplit("/", 1)[-1], PVVX_RAW_BASE_URL + path)
+def catalog_version_for(catalog: dict[str, Any] | None, hw_id: int | None) -> str | None:
+    """Latest version for display; None when it cannot be determined."""
+    if catalog is None:
+        return None
+    try:
+        if hw_id is not None:
+            return select_firmware(catalog, hw_id).version
+        # All LYWSD03MMC boards share the release version number.
+        return bcd_version(int(catalog["version"]))
+    except (FirmwareSelectionError, KeyError, TypeError, ValueError):
+        return None
 
 
 async def fetch_catalog(hass) -> dict[str, Any]:
-    """Download pvvx firmware.json using Home Assistant's shared HTTP session."""
+    """Download pvvx firmware.json through Home Assistant's HTTP session."""
     session = async_get_clientsession(hass)
     async with session.get(PVVX_CATALOG_URL, timeout=20) as response:
         response.raise_for_status()
@@ -105,20 +126,17 @@ async def fetch_catalog(hass) -> dict[str, Any]:
     return data
 
 
-async def download_firmware(hass, choice: FirmwareChoice) -> bytes:
-    """Download and validate a pvvx firmware image."""
+async def _download_firmware(hass, choice: FirmwareChoice) -> bytes:
     session = async_get_clientsession(hass)
     async with session.get(choice.url, timeout=30) as response:
         response.raise_for_status()
         data = await response.read()
-    if len(data) > MAX_FIRMWARE_SIZE:
-        raise RuntimeError("Downloaded firmware is larger than 2 MiB")
     validate_firmware(data)
     return data
 
 
-async def get_cached_firmware(hass, choice: FirmwareChoice) -> FirmwarePayload:
-    """Return a validated persistent cached image, downloading only on cache miss."""
+async def get_firmware(hass, choice: FirmwareChoice) -> FirmwarePayload:
+    """Return a validated image from the persistent cache, downloading on a miss."""
     cache_dir = Path(hass.config.path(".storage", "atc_ota_firmware"))
     cache_name = firmware_cache_filename(choice.version, choice.path)
     cache_path = cache_dir / cache_name
@@ -127,23 +145,13 @@ async def get_cached_firmware(hass, choice: FirmwareChoice) -> FirmwarePayload:
         partial(
             read_cached_firmware,
             cache_path,
-            max_size=MAX_FIRMWARE_SIZE,
+            max_size=MAX_BLE_OTA_SIZE,
             validator=validate_firmware,
         )
     )
     if cached is not None:
-        return FirmwarePayload(
-            data=cached,
-            source="cache",
-            cache_file=cache_name,
-            sha256=sha256_hex(cached),
-        )
+        return FirmwarePayload(cached, "cache", cache_name, sha256_hex(cached))
 
-    data = await download_firmware(hass, choice)
+    data = await _download_firmware(hass, choice)
     await hass.async_add_executor_job(write_cached_firmware, cache_path, data)
-    return FirmwarePayload(
-        data=data,
-        source="download",
-        cache_file=cache_name,
-        sha256=sha256_hex(data),
-    )
+    return FirmwarePayload(data, "download", cache_name, sha256_hex(data))

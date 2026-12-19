@@ -1,0 +1,5 @@
+pytest-homeassistant-custom-component==0.13.375
+# Home Assistant's usb component, a dependency of bluetooth.
+aiousbwatcher==1.1.2
+serialx==1.11.0
+ruff==0.17.8

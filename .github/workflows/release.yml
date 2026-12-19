@@ -1,36 +1,45 @@
 name: Publish HACS release
 
+# A release is created only after Validate passed for a push to main, and only
+# when manifest.json carries a version that has no release yet.
 on:
-  push:
+  workflow_run:
+    workflows: [Validate]
+    types: [completed]
     branches: [main]
-    paths:
-      - custom_components/atc_ota/manifest.json
-      - .github/workflows/release.yml
-  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Get version
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Read version
         id: version
-        shell: bash
         run: |
           VERSION="$(python3 -c 'import json; print(json.load(open("custom_components/atc_ota/manifest.json"))["version"])')"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v v="## v$VERSION" '$0==v{f=1;next} /^## v/{f=0} f' CHANGELOG.md > notes.md
+          test -s notes.md || echo "Release v$VERSION" > notes.md
       - name: Publish release if missing
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists"
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest
+              --target "$SHA" --title "$TAG" --notes-file notes.md --latest
           fi

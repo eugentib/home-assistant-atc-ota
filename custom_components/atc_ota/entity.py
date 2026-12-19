@@ -2,59 +2,85 @@
 
 from __future__ import annotations
 
-from homeassistant.helpers.device_registry import DeviceInfo
+from collections.abc import Callable, Iterable
+
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
-from .manager import signal_device_updated
+from .manager import AtcManager, DeviceState, signal_device_added, signal_device_updated
+
+# Every unique_id suffix this version creates; anything else is a leftover.
+UNIQUE_ID_SUFFIXES = (
+    "firmware",
+    "firmware_update_status",
+    "ota_progress",
+    "ota_status",
+    "ota_readiness",
+    "refresh_firmware_info",
+    "install_firmware_update",
+)
 
 
 class AtcOtaEntity(Entity):
-    """Base entity bound to one discovered thermometer."""
+    """Entity attached to the thermometer's native BTHome device."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
 
-    def __init__(self, manager, address: str) -> None:
-        # Keep the config entry, not a permanently captured manager instance.
-        # If Home Assistant reloads/replaces runtime_data while an entity object
-        # survives longer than expected, every entity action must still use the
-        # current manager.
-        self._entry = manager.entry
-        self._created_manager_instance = manager.instance_id
+    def __init__(self, manager: AtcManager, address: str, suffix: str) -> None:
+        self.manager = manager
         self.address = address
+        self._attr_unique_id = f"{address}_{suffix}"
+        # No device_info: the BTHome device belongs to the BTHome config entry,
+        # and a DeviceInfo here would create a second device for the same MAC.
+        self.device_entry = manager.bthome_device(address)
 
     @property
-    def manager(self):
-        """Return the manager currently owned by this config entry."""
-        return self._entry.runtime_data
-
-    @property
-    def created_manager_instance(self) -> str:
-        """Manager instance this entity object was originally created with."""
-        return self._created_manager_instance
-
-    @property
-    def state_data(self):
+    def state_data(self) -> DeviceState:
         return self.manager.devices[self.address]
 
     @property
-    def device_info(self) -> DeviceInfo:
-        # v0.4 attaches OTA actions to the *existing* native BTHome device,
-        # rather than creating a second "ATC OTA" device for the same MAC.
-        # BTHome itself owns display name, area, manufacturer and sensors.
-        return DeviceInfo(identifiers={("bluetooth", self.address)})
+    def available(self) -> bool:
+        return self.address in self.manager.devices
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass,
-                signal_device_updated(self._entry.entry_id, self.address),
-                self._async_manager_updated,
+                signal_device_updated(self.manager.entry.entry_id, self.address),
+                self._handle_manager_update,
             )
         )
 
-    def _async_manager_updated(self) -> None:
+    @callback
+    def _handle_manager_update(self) -> None:
         self.async_write_ha_state()
+
+
+def async_setup_device_entities(
+    hass: HomeAssistant,
+    entry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+    factory: Callable[[AtcManager, str], Iterable[Entity]],
+) -> None:
+    """Add entities for every known thermometer and for ones found later."""
+    manager: AtcManager = entry.runtime_data
+    known: set[str] = set()
+
+    @callback
+    def _add(address: str) -> None:
+        # Wait until BTHome has created its device; the manager announces the
+        # thermometer again once it exists.
+        if address in known or manager.bthome_device(address) is None:
+            return
+        known.add(address)
+        async_add_entities(list(factory(manager, address)))
+
+    for address in tuple(manager.devices):
+        _add(address)
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, signal_device_added(entry.entry_id), _add)
+    )

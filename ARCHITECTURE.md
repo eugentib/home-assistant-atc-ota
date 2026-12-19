@@ -1,46 +1,41 @@
-# ATC OTA architecture (v0.3.18)
+# ATC OTA architecture (v0.5)
 
-The integration relies on Home Assistant for Bluetooth scanners, connectable-route
-selection, and ESPHome proxy allocations. It does not maintain its own BLE stack.
-
-## Module responsibilities
+```text
+BTHome integration ──(config entries, devices, battery sensor)──┐
+                                                                ▼
+HA Bluetooth (adapters, ESPHome proxies) ◀── gatt.py ◀── manager.py ──▶ entities
+                                              ota.py ◀──┘    │
+                                   firmware.py / protocol.py ◀┘
+```
 
 | Module | Responsibility |
 | --- | --- |
-| `manager.py` | Config-entry lifecycle, device inventory, BLE observations, route diagnostics, firmware catalog, metadata refresh, install orchestration and persistence |
-| `ota_transport.py` | Telink OTA handshake, firmware block writes, congestion retries, connection retry before the first block, final packet and BLE teardown |
-| `protocol.py` | Pure encoding of Telink OTA protocol packets |
-| `bthome.py` | Pure BTHome advertisement parsing |
-| `readiness.py` | OTA readiness policy |
-| `firmware.py`, `firmware_cache.py` | Firmware selection, download, validation and persistent cache |
-| `entity.py`, `sensor.py`, `button.py`, `update.py` | Home Assistant entity adapters; no direct GATT operations |
+| `bthome_inventory.py` | Read-only list of BTHome thermometers (A4:C1:38 prefix) and their battery sensor |
+| `manager.py` | Device state, persistence, catalog refresh, refresh and install orchestration |
+| `gatt.py` | Connect through HA route selection; read Device Information, pvvx config (0x55) and battery |
+| `ota.py` | Telink transfer on a connected client: start, blocks, status checks, end command |
+| `protocol.py` | Pure framing, CRC16/CRC32, image validation, config reply parsing |
+| `firmware.py` | Board → image selection from `firmware.json`, download, cache |
+| `readiness.py` | Advisory readiness summary for the UI |
+| `entity.py` and platforms | Entities attached to the BTHome device via `device_entry` |
 
-## Ownership and safety contracts
+## Rules
 
-- `AtcManager` owns all state and the shared `_gatt_lock` and `_ota_lock`.
-- `OtaTransportMixin` has no persistent state or HA entities; it accesses its
-  manager through `self`, allowing a behavior-preserving extraction.
-- `async_install_latest` performs safety preflight and catalog resolution,
-  invokes `_flash`, and verifies installed firmware by a post-OTA GATT read.
-- `_flash` owns the GATT lock during the actual transfer. Never release the
-  lock during a partially transmitted firmware image.
-- Automatic retry is only permitted before firmware block transfer begins.
-  Do not restart a partially flashed OTA just to improve user-visible progress.
-- HA update controls remain hidden from Settings dashboard alerts; separate
-  visible button and OTA status/progress entities remain the interaction path.
-- Volatile BLE observations and intermediate OTA percentages are not persisted.
-  Successful completed-OTA results are persisted and restore **100%** at startup
-  so the visible status and progress remain consistent.
+- **One GATT session at a time** (`_gatt_lock`); refresh and OTA never overlap.
+- **Everything that authorises an OTA is read in the OTA connection**: hardware
+  id or exact model, installed version, battery. Values from BTHome or from an
+  earlier refresh are only for display.
+- **Refusals happen before the first write.** Failures before the first block
+  may reconnect once (`OtaStartError`); after that the transfer is never
+  restarted automatically.
+- **Success requires a fresh read** of the new version after the reboot, with
+  the services cache bypassed.
+- **No device of our own.** Entities set `device_entry` to the BTHome device and
+  return no `device_info`; leftovers from older versions are removed at setup.
+- **Entity updates run on the event loop**: dispatcher targets are `@callback`.
 
-## Next refactor slices
+## Tests
 
-1. Move GATT connection/metadata reads to a dedicated service after adding
-   runtime tests with a fake Home Assistant BLE backend.
-2. Move BLE observation parsing/route diagnostics behind a single inventory API.
-3. Replace source-string tests with behavioral tests and add simulated device
-   failures (unavailable GATT route, congestion, dropped OTA connection).
-4. Remove legacy commentary/version changelog from the main README after
-   establishing a stable documentation structure.
-
-This PR deliberately avoids a large rewrite of the running OTA protocol.
-Only one low-level boundary is extracted per behavior-validation phase.
+`tests/` runs against a real Home Assistant through
+`pytest-homeassistant-custom-component`, with the BTHome entry, device and
+battery sensor created in the registries and the Bluetooth calls patched.

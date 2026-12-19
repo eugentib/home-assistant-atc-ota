@@ -4,16 +4,12 @@
     "step": {
       "user": {
         "title": "ATC OTA",
-        "description": "Configurează administrarea firmware-ului pentru termometre pvvx/ATC folosind stiva Bluetooth comună din Home Assistant."
-      },
-      "bluetooth_confirm": {
-        "title": "ATC OTA detectat",
-        "description": "A fost detectat un termometru compatibil ({name}). Adaugi ATC OTA pentru administrarea automată a dispozitivelor compatibile?"
+        "description": "Actualizări de firmware pentru termometrele pvvx deja adăugate în integrarea BTHome. Folosește adaptoarele și proxy-urile Bluetooth comune din Home Assistant."
       }
     },
     "abort": {
-      "single_instance_allowed": "ATC OTA este deja configurat.",
-      "not_supported": "Acest dispozitiv BTHome/BLE nu pare un termometru ATC/pvvx compatibil."
+      "already_configured": "ATC OTA este deja configurat.",
+      "single_instance_allowed": "ATC OTA este deja configurat."
     }
   },
   "options": {
@@ -21,9 +17,7 @@
       "init": {
         "title": "Opțiuni ATC OTA",
         "data": {
-          "low_battery_threshold": "Prag avertizare baterie pentru OTA (%)",
-          "auto_probe_metadata": "Citește automat metadatele firmware pentru dispozitivele nou detectate",
-          "auto_probe_min_rssi": "RSSI minim pentru citirea automată a metadatelor (dBm)"
+          "low_battery_threshold": "Baterie minimă pentru o actualizare OTA (%)"
         }
       }
     }
